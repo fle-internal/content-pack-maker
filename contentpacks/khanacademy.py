@@ -58,17 +58,27 @@ POEntry_class.old_merge = POEntry_class.merge
 POEntry_class.merge = new_merge
 
 
-def retrieve_language_resources(version: str, sublangargs: dict, ka_domain: str, no_subtitles: bool, no_dubbed_videos: bool) -> LangpackResources:
-    node_data = retrieve_kalite_data(lang=sublangargs["content_lang"], force=True, ka_domain=ka_domain, no_dubbed_videos=no_dubbed_videos)
+def retrieve_ka_content_resources(sublangargs: dict):
+    # retrieve KA Lite po files from CrowdIn
+    interface_lang = sublangargs["interface_lang"]
+    if interface_lang == "en":
+        ka_catalog = Catalog()
+    else:
+        # retrieve Khan Academy po files from CrowdIn
+        crowdin_project_name = "khanacademy"
+        crowdin_secret_key = os.environ["KA_CROWDIN_SECRET_KEY"]
+        includes = []
+        ka_catalog = retrieve_translations(crowdin_project_name, crowdin_secret_key,
+                                           lang_code=sublangargs["interface_lang"], force=True)
 
-    video_ids = [node.get("id") for node in node_data if node.get("kind") == "Video"]
-    subtitle_data = retrieve_subtitles(video_ids, sublangargs["subtitle_lang"]) if not no_subtitles else {}
+    return ka_catalog
 
+
+def retrieve_kalite_interface_resources(version: str, sublangargs: dict):
     # retrieve KA Lite po files from CrowdIn
     interface_lang = sublangargs["interface_lang"]
     if interface_lang == "en":
         kalite_catalog = Catalog()
-        ka_catalog = Catalog()
     else:
         crowdin_project_name = "ka-lite"
         crowdin_secret_key = os.environ["KALITE_CROWDIN_SECRET_KEY"]
@@ -77,18 +87,24 @@ def retrieve_language_resources(version: str, sublangargs: dict, ka_domain: str,
         kalite_catalog = retrieve_translations(crowdin_project_name, crowdin_secret_key,
                                                lang_code=sublangargs["interface_lang"], includes=includes, force=True)
 
-        # retrieve Khan Academy po files from CrowdIn
-        crowdin_project_name = "khanacademy"
-        crowdin_secret_key = os.environ["KA_CROWDIN_SECRET_KEY"]
-        includes = []
-        ka_catalog = retrieve_translations(crowdin_project_name, crowdin_secret_key,
-                                           lang_code=sublangargs["interface_lang"], force=True)
+    return kalite_catalog
+
+
+def retrieve_language_resources(version: str, sublangargs: dict, ka_domain: str, no_subtitles: bool, no_dubbed_videos: bool) -> LangpackResources:
+    node_data = retrieve_kalite_data(lang=sublangargs["content_lang"], force=True, ka_domain=ka_domain, no_dubbed_videos=no_dubbed_videos)
+
+    video_ids = [node.get("id") for node in node_data if node.get("kind") == "Video"]
+    subtitle_data = retrieve_subtitles(video_ids, sublangargs["subtitle_lang"]) if not no_subtitles else {}
+
+    kalite_catalog = retrieve_kalite_interface_resources(version, sublangargs)
+
+    ka_catalog = retrieve_ka_content_resources(sublangargs)
 
     return LangpackResources(node_data, subtitle_data, kalite_catalog, ka_catalog)
 
 
 @cache_file
-def retrieve_subtitle_meta_data(url, path):
+def retrieve_subtitle_meta_data(url, path, **kwargs):
 
     try:
         response = requests.get(url)
@@ -402,7 +418,7 @@ def create_paths_remove_orphans_and_empty_topics(nodes) -> list:
 
 
 @cache_file
-def download_exercise_data(url, path) -> str:
+def download_exercise_data(url, path, **kwargs) -> str:
     data = requests.get(url)
 
     attempts = 1
@@ -431,7 +447,7 @@ def retrieve_exercise_dict(lang=None, force=False) -> str:
 
 
 @cache_file
-def download_and_clean_kalite_data(url, path, lang="en") -> str:
+def download_and_clean_kalite_data(url, path, lang="en", **kwargs) -> str:
     attempts = 1
     while attempts < 100:
         data = requests.get(url)
@@ -669,7 +685,7 @@ def clean_assessment_item(assessment_item) -> dict:
 
 
 @cache_file
-def download_assessment_item_data(url, path, lang=None, force=False) -> str:
+def download_assessment_item_data(url, path, lang=None, force=False, **kwargs) -> str:
     """
     Retrieve assessment item data and save to disk
     :param url: url of assessment item
@@ -718,11 +734,19 @@ def _old_graphie_url_to_content_url(matchobj):
     return "web+graphie:" + _get_path_from_filename(matchobj.group("filename"))
 
 
+def _old_local_url_to_content_url(matchobj):
+    return _get_path_from_filename(matchobj.group("filename"))
+
+
 IMAGE_URL_REGEX = re.compile('https?://[\w\.\-\/]+\/(?P<filename>[\w\.\-%]+\.(png|gif|jpg|jpeg|svg))',
                              flags=re.IGNORECASE)
 
 WEB_GRAPHIE_URL_REGEX = re.compile('web\+graphie://ka\-perseus\-graphie\.s3\.amazonaws\.com\/(?P<filename>\w+)',
                                    flags=re.IGNORECASE)
+
+WEB_LOCAL_URL_REGEX = re.compile('web\+local://(?P<filename>\w+)', flags=re.IGNORECASE)
+
+MEDIA_LOCAL_URL_REGEX = re.compile('/media/(?P<filename>\w+)', flags=re.IGNORECASE)
 
 IMAGE_URLS_NOT_TO_REPLACE = {"http://www.dogs.com/photo.jpg",
                              "https://www.kasandbox.org/programming-images/creatures/OhNoes.png"}
@@ -768,6 +792,14 @@ def find_all_graphie_urls(item):
         yield base_filename + "-data.json"
 
 
+def localize_all_local_urls(items):
+
+    for item in items:
+        item = localize_local_urls(item)
+
+    return items
+
+
 def localize_graphie_urls(item):
     item["item_data"] = re.sub(WEB_GRAPHIE_URL_REGEX, _old_graphie_url_to_content_url, item["item_data"])
     return item
@@ -776,6 +808,12 @@ def localize_graphie_urls(item):
 def localize_content_links(item):
     item["item_data"] = re.sub(CONTENT_LINK_REGEX, _old_content_links_to_local_links, item["item_data"])
     item["item_data"] = re.sub(CONTENT_URL_REGEX, _old_content_links_to_local_links, item["item_data"])
+    return item
+
+
+def localize_local_urls(item):
+    item["item_data"] = re.sub(WEB_LOCAL_URL_REGEX, _old_local_url_to_content_url, item["item_data"])
+    item["item_data"] = re.sub(MEDIA_LOCAL_URL_REGEX, _old_local_url_to_content_url, item["item_data"])
     return item
 
 
